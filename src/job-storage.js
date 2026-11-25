@@ -69,10 +69,11 @@ function formatJobOutput(job, baseUrl = '', queuePosition = 0) {
 
   if (job.result) {
     const files = (job.result.files || []).map(f => {
-      const downloadUrl = f.downloadUrl || `/api/tts/download/${f.filename}`;
+      const { filePath, wavFilePath, ...safeFile } = f;
+      const downloadUrl = safeFile.downloadUrl || `/api/tts/download/${safeFile.filename}`;
       const fullUrl = baseUrl && !downloadUrl.startsWith('http') ? `${baseUrl}${downloadUrl}` : downloadUrl;
       return {
-        ...f,
+        ...safeFile,
         downloadUrl,
         url: fullUrl,
         audio_url: fullUrl,
@@ -81,7 +82,7 @@ function formatJobOutput(job, baseUrl = '', queuePosition = 0) {
     });
 
     if (job.result.mergedFile) {
-      const m = job.result.mergedFile;
+      const { filePath, wavFilePath, ...m } = job.result.mergedFile;
       const downloadUrl = m.downloadUrl || `/api/tts/download/${m.filename}`;
       const fullUrl = baseUrl && !downloadUrl.startsWith('http') ? `${baseUrl}${downloadUrl}` : downloadUrl;
       formattedMergedFile = {

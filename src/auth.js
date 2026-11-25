@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 
 // Simple .env parser to avoid requiring external dotenv package if not installed
 function loadEnv() {
@@ -24,35 +25,61 @@ loadEnv();
 
 const DEFAULT_API_KEY = process.env.API_KEY || process.env.AISTUDION_API_KEY || process.env.AISTUDIO_API_KEY || process.env.AUSTUDIO_API_KEY || '';
 
+function getExpectedApiKey() {
+  return process.env.API_KEY || process.env.AISTUDION_API_KEY || process.env.AISTUDIO_API_KEY || process.env.AUSTUDIO_API_KEY || DEFAULT_API_KEY || '';
+}
+
+function safeEqual(a, b) {
+  const ba = Buffer.from(String(a || ''));
+  const bb = Buffer.from(String(b || ''));
+  if (ba.length === 0 || ba.length !== bb.length) return false;
+  return crypto.timingSafeEqual(ba, bb);
+}
+
+function extractClientApiKey(req) {
+  if (req.headers && req.headers['x-api-key']) {
+    return String(req.headers['x-api-key']);
+  }
+  if (req.headers && req.headers.authorization) {
+    const parts = String(req.headers.authorization).split(' ');
+    if (parts.length === 2 && (parts[0].toLowerCase() === 'bearer' || parts[0].toLowerCase() === 'apikey')) {
+      return parts[1];
+    }
+    return String(req.headers.authorization);
+  }
+  if (req.query && req.query.key) return String(req.query.key);
+  if (req.query && req.query.api_key) return String(req.query.api_key);
+  if (req.url && req.url.includes('?')) {
+    try {
+      const parsed = new URL(req.url, 'http://localhost');
+      const qk = parsed.searchParams.get('key') || parsed.searchParams.get('api_key');
+      if (qk) return qk;
+    } catch {}
+  }
+  return null;
+}
+
+function isValidApiKey(req) {
+  const expectedKey = getExpectedApiKey();
+  if (!expectedKey) return false;
+  const clientKey = extractClientApiKey(req);
+  if (!clientKey) return false;
+  return safeEqual(clientKey, expectedKey);
+}
+
 /**
- * Middleware to protect API routes with API Key
+ * Middleware to protect API routes with API Key (constant-time, fail-closed)
  */
 function apiKeyAuth(req, res, next) {
-  // Extract API key from various common locations
-  let clientKey = null;
-
-  // 1. Header 'x-api-key'
-  if (req.headers['x-api-key']) {
-    clientKey = req.headers['x-api-key'];
-  }
-  // 2. Authorization header: Bearer <key> or ApiKey <key>
-  else if (req.headers.authorization) {
-    const parts = req.headers.authorization.split(' ');
-    if (parts.length === 2 && (parts[0].toLowerCase() === 'bearer' || parts[0].toLowerCase() === 'apikey')) {
-      clientKey = parts[1];
-    } else {
-      clientKey = req.headers.authorization;
-    }
-  }
-  // 3. Query string '?key=...' or '?api_key=...'
-  else if (req.query.key) {
-    clientKey = req.query.key;
-  }
-  else if (req.query.api_key) {
-    clientKey = req.query.api_key;
+  const expectedKey = getExpectedApiKey();
+  if (!expectedKey) {
+    return res.status(500).json({
+      success: false,
+      error: 'Server Misconfigured: API_KEY belum diisi di .env.'
+    });
   }
 
-  const expectedKey = process.env.API_KEY || process.env.AISTUDION_API_KEY || process.env.AISTUDIO_API_KEY || process.env.AUSTUDIO_API_KEY || DEFAULT_API_KEY;
+  const clientKey = extractClientApiKey(req);
 
   if (!clientKey) {
     return res.status(401).json({
@@ -62,7 +89,7 @@ function apiKeyAuth(req, res, next) {
     });
   }
 
-  if (clientKey !== expectedKey) {
+  if (!safeEqual(clientKey, expectedKey)) {
     return res.status(403).json({
       success: false,
       error: 'Forbidden: Invalid API Key.',
@@ -76,5 +103,7 @@ function apiKeyAuth(req, res, next) {
 module.exports = {
   loadEnv,
   apiKeyAuth,
+  isValidApiKey,
+  extractClientApiKey,
   DEFAULT_API_KEY
 };

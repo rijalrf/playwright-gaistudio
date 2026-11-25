@@ -42,6 +42,40 @@ const HARDCODED_PERSONA = 'A relaxed, friendly young adult hanging out with clos
 const STUDIO_URL = 'https://aistudio.google.com/generate-speech?model=gemini-2.5-pro-preview-tts';
 
 /**
+ * Deteksi cepat apabila sesi Google AI Studio belum login / kedaluwarsa.
+ * Menghindari job menggantung >60 detik lalu gagal dengan error selector yang menyesatkan.
+ *
+ * @param {import('playwright').Page} page
+ */
+async function assertStudioAuthenticated(page) {
+  const currentUrl = page.url() || '';
+  const isGoogleSignIn = /^https:\/\/accounts\.google\.com\b/i.test(currentUrl);
+  const isStudioWelcome = /^https:\/\/aistudio\.google\.com\/welcome\b/i.test(currentUrl);
+
+  let signedOutUi = false;
+  if (!isGoogleSignIn && !isStudioWelcome) {
+    signedOutUi = await page.evaluate(() => {
+      const text = (document.body?.innerText || '').trim();
+      const hasSignInBtn = Array.from(document.querySelectorAll('a, button')).some((el) => {
+        const label = (el.innerText || el.getAttribute('aria-label') || '').trim();
+        return /^(sign in|log in|login|sign in to google ai studio)$/i.test(label) && Boolean(el.offsetWidth || el.offsetHeight);
+      });
+      const hasNoStudioInputs = document.querySelectorAll('textarea').length === 0;
+      return hasSignInBtn && hasNoStudioInputs && text.length < 2000;
+    }).catch(() => false);
+  }
+
+  if (isGoogleSignIn || isStudioWelcome || signedOutUi) {
+    const err = new Error(
+      `Sesi Google AI Studio belum login atau sudah kedaluwarsa (URL: ${currentUrl.split('?')[0]}). ` +
+      'Silakan login ulang ke profil Chrome (profiles/default) lalu coba lagi.'
+    );
+    err.code = 'AUTH_REQUIRED';
+    throw err;
+  }
+}
+
+/**
  * Tahap 1 - cukup dijalankan SEKALI per sesi browser:
  * buka AI Studio, pilih template, beralih ke Text Mode, isi Scene & Sample Context.
  *
@@ -62,12 +96,16 @@ async function openStudioPage(page, onProgress = () => {}, totalChunks = 1) {
   });
   console.log('[TtsEngine] Membuka Google AI Studio...');
   await page.goto(STUDIO_URL, { waitUntil: 'domcontentloaded' });
-  await humanDelay(800, 1200);
+  await humanDelay(1200, 1800);
+
+  // Gagal cepat jika Google mengalihkan ke halaman sign-in / sesi kedaluwarsa
+  await assertStudioAuthenticated(page);
 
   // Tangani kemungkinan modal popup sambutan / promo Google AI Studio
   await dismissPopups(page);
   await humanDelay(200, 400);
   await dismissPopups(page);
+  await assertStudioAuthenticated(page);
 
   // Pilih template
   onProgress({
@@ -202,6 +240,7 @@ module.exports = {
   setupTtsStudio,
   openStudioPage,
   applyVoiceSettings,
+  assertStudioAuthenticated,
   normalizeVoiceName,
   OFFICIAL_VOICES
 };

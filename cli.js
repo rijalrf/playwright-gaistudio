@@ -53,7 +53,7 @@ async function runCli() {
   console.log('\n----------------------------------------------------------------');
   console.log(`🌐 Target URL   : ${targetUrl}`);
   console.log(`📁 Nama Sesi    : ${sessionName}`);
-  console.log(`💻 Windows Chrome: ${findWindowsChromePath() || 'channel: chrome'}`);
+  console.log(`💻 Chrome: ${findWindowsChromePath() || 'channel: chrome'}`);
   console.log(`🛡️  Stealth Mode : AKTIF (navigator.webdriver dinonaktifkan)`);
   console.log('----------------------------------------------------------------\n');
   console.log('Membuka Google Chrome Windows asli Anda...');

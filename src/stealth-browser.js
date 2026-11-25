@@ -1,5 +1,6 @@
 const path = require('path');
 const fs = require('fs');
+const os = require('os');
 const { chromium } = require('playwright-extra');
 const stealthPlugin = require('puppeteer-extra-plugin-stealth');
 
@@ -7,18 +8,30 @@ const stealthPlugin = require('puppeteer-extra-plugin-stealth');
 chromium.use(stealthPlugin());
 
 /**
- * Locate Chrome executable on Windows
+ * Locate the real Google Chrome executable.
+ * Chrome asli wajib dipakai: Chromium bawaan Playwright tidak punya sandbox/entitlement
+ * Google dan sering ditolak AI Studio. Urutan: CHROME_PATH dari env, lalu path per-OS.
  */
-function findWindowsChromePath() {
-  const possiblePaths = [
+function findChromePath() {
+  const candidates = [
+    process.env.CHROME_PATH,
+    // Linux
+    '/opt/google/chrome/chrome',
+    '/usr/bin/google-chrome',
+    '/usr/bin/google-chrome-stable',
+    // Windows
     'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
     'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
     path.join(process.env.LOCALAPPDATA || '', 'Google\\Chrome\\Application\\chrome.exe'),
-  ];
+    // macOS
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+  ].filter(Boolean);
 
-  for (const p of possiblePaths) {
-    if (fs.existsSync(p)) {
-      return p;
+  for (const p of candidates) {
+    try {
+      if (fs.existsSync(p)) return p;
+    } catch {
+      // path tidak valid untuk platform ini, lanjut
     }
   }
   return null;
@@ -69,7 +82,78 @@ function syncWindowPlacementPref(userDataDir, offscreen) {
 }
 
 /**
- * Launch Stealth Windows Chrome with persistent context or standard context
+ * Bersihkan stale Chrome SingletonLock/SingletonCookie/SingletonSocket jika PID pemiliknya sudah mati.
+ * Mencegah Chrome gagal/hang saat diluncurkan kembali setelah crash, reboot, atau SIGKILL.
+ */
+function cleanStaleChromeLocks(userDataDir) {
+  const lockPath = path.join(userDataDir, 'SingletonLock');
+  let isStale = false;
+
+  try {
+    const stat = fs.lstatSync(lockPath);
+    if (stat.isSymbolicLink()) {
+      const target = fs.readlinkSync(lockPath);
+      const match = target.match(/^(.*)-(\d+)$/);
+      if (!match) {
+        isStale = true;
+      } else {
+        const [, lockHost, pidStr] = match;
+        const pid = Number(pidStr);
+        if (lockHost !== os.hostname()) {
+          isStale = true;
+        } else {
+          try {
+            process.kill(pid, 0);
+            // Proses masih hidup, jangan hapus lock
+            return false;
+          } catch (err) {
+            if (err && err.code === 'ESRCH') {
+              isStale = true;
+            } else {
+              // EPERM berarti proses masih hidup milik user lain
+              return false;
+            }
+          }
+        }
+      }
+    } else {
+      isStale = true;
+    }
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      // Tidak ada SingletonLock; bersihkan SingletonSocket/SingletonCookie yatim bila ada
+      let cleanedOrphan = false;
+      for (const name of ['SingletonCookie', 'SingletonSocket']) {
+        const p = path.join(userDataDir, name);
+        try {
+          fs.lstatSync(p);
+          fs.unlinkSync(p);
+          cleanedOrphan = true;
+        } catch {
+          // tidak ada
+        }
+      }
+      return cleanedOrphan;
+    }
+    return false;
+  }
+
+  if (!isStale) return false;
+
+  for (const name of ['SingletonLock', 'SingletonCookie', 'SingletonSocket']) {
+    const p = path.join(userDataDir, name);
+    try {
+      fs.unlinkSync(p);
+    } catch {
+      // abaikan bila sudah tidak ada
+    }
+  }
+  console.log(`[StealthBrowser] Stale Chrome lock dibersihkan dari ${userDataDir}`);
+  return true;
+}
+
+/**
+ * Launch Stealth Chrome with persistent context or standard context
  */
 async function launchStealthChrome(options = {}) {
   const {
@@ -81,12 +165,23 @@ async function launchStealthChrome(options = {}) {
     extraArgs = []
   } = options;
 
-  const chromePath = findWindowsChromePath();
+  const chromePath = findChromePath();
+  if (!chromePath) {
+    // Jangan diam-diam jatuh ke Chromium: AI Studio menolak, dan log jadi menyesatkan.
+    // Pasang Google Chrome asli atau set CHROME_PATH di .env.
+    throw new Error(
+      'Google Chrome asli tidak ditemukan. Set CHROME_PATH di .env (mis. /opt/google/chrome/chrome) ' +
+        'atau pasang Chrome. Chromium bawaan Playwright sengaja tidak dipakai.'
+    );
+  }
 
   // Ensure user data directory exists
   if (!fs.existsSync(userDataDir)) {
     fs.mkdirSync(userDataDir, { recursive: true });
   }
+
+  // Bersihkan stale SingletonLock sisa crash/reboot sebelum Chrome dibuka
+  cleanStaleChromeLocks(userDataDir);
 
   // Sinkronkan preferensi window placement sebelum Chrome dibuka
   syncWindowPlacementPref(userDataDir, offscreen);
@@ -116,11 +211,8 @@ async function launchStealthChrome(options = {}) {
     args: defaultArgs
   };
 
-  if (chromePath) {
-    launchOptions.executablePath = chromePath;
-  } else {
-    launchOptions.channel = 'chrome';
-  }
+  // Chrome asli wajib; tidak ada fallback ke Chromium (dijaga oleh throw di atas).
+  launchOptions.executablePath = chromePath;
 
   // Launch persistent context so logins, cookies & anti-bot trust persist
   const context = await chromium.launchPersistentContext(userDataDir, launchOptions);
@@ -202,5 +294,9 @@ async function launchStealthChrome(options = {}) {
 
 module.exports = {
   launchStealthChrome,
-  findWindowsChromePath
+  findChromePath,
+  cleanStaleChromeLocks,
+  // Alias lama: dipakai server.js, cli.js, login.js, test/. Dipertahankan agar tidak perlu
+  // menyentuh semua pemanggil sekaligus.
+  findWindowsChromePath: findChromePath
 };

@@ -5,15 +5,38 @@ const { WebSocketServer } = require('ws');
 const { RecorderEngine } = require('./recorder-engine');
 const { ScriptRunner } = require('./runner');
 const { findWindowsChromePath } = require('./stealth-browser');
-const { DEFAULT_API_KEY, apiKeyAuth } = require('./auth');
+const { DEFAULT_API_KEY, apiKeyAuth, isValidApiKey } = require('./auth');
 const { TtsEngine } = require('./tts-engine');
 const { JobManager } = require('./job-manager');
 const { createTtsRouter } = require('./routes/tts-routes');
 const { createRecorderRouter } = require('./routes/recorder-routes');
 
 const app = express();
+app.disable('x-powered-by');
 const server = http.createServer(app);
-const wss = new WebSocketServer({ server });
+const wss = new WebSocketServer({ noServer: true });
+
+server.on('upgrade', (req, socket, head) => {
+  const proxied = Boolean(req.headers['x-forwarded-for'] || req.headers['x-real-ip']);
+  if (proxied || !isValidApiKey(req)) {
+    socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+    socket.destroy();
+    return;
+  }
+  wss.handleUpgrade(req, socket, head, (ws) => {
+    wss.emit('connection', ws, req);
+  });
+});
+
+function localOnlyNonProxied(req, res, next) {
+  const remote = req.socket.remoteAddress || '';
+  const isLoopback = remote === '127.0.0.1' || remote === '::1' || remote === '::ffff:127.0.0.1';
+  const proxied = Boolean(req.headers['x-forwarded-for'] || req.headers['x-real-ip']);
+  if (!isLoopback || proxied) {
+    return res.status(403).json({ success: false, error: 'Endpoint ini hanya diizinkan dari localhost.' });
+  }
+  next();
+}
 
 const PORT = process.env.PORT || 3740;
 
@@ -24,8 +47,13 @@ process.on('unhandledRejection', (reason) => {
   console.error('[CRITICAL] Server unhandledRejection:', reason?.message || reason);
 });
 
-app.use(express.json());
-app.use(express.static(path.resolve(__dirname, '..', 'public')));
+app.use(express.json({ limit: '2mb' }));
+const staticPublic = express.static(path.resolve(__dirname, '..', 'public'));
+app.use((req, res, next) => {
+  const proxied = Boolean(req.headers['x-forwarded-for'] || req.headers['x-real-ip']);
+  if (proxied) return next();
+  return staticPublic(req, res, next);
+});
 
 const recorder = new RecorderEngine();
 const runner = new ScriptRunner();
@@ -56,9 +84,11 @@ async function closeBrowserSession() {
 });
 
 function getBaseUrl(req) {
+  const configured = (process.env.PUBLIC_BASE_URL || '').trim().replace(/\/+$/, '');
+  if (configured) return configured;
   const host = req.get('host') || `localhost:${PORT}`;
-  const protocol = req.protocol || 'http';
-  return `${protocol}://${host}`;
+  const proto = (req.headers['x-forwarded-proto'] || req.protocol || 'http').split(',')[0].trim();
+  return `${proto}://${host}`;
 }
 
 function broadcast(type, data) {
@@ -96,8 +126,8 @@ app.get(['/health', '/api/health'], (req, res) => {
   });
 });
 
-// System Status
-app.get('/api/status', (req, res) => {
+// System Status (hanya localhost + API Key)
+app.get('/api/status', localOnlyNonProxied, apiKeyAuth, (req, res) => {
   res.json({
     chromePath: findWindowsChromePath(),
     recorder: recorder.getStatus(),
@@ -113,13 +143,15 @@ app.get('/api/status', (req, res) => {
 const ttsRouter = createTtsRouter({ jobManager, ttsEngine, getBaseUrl });
 app.use('/api/tts', ttsRouter);
 app.use('/', ttsRouter);
-app.use('/api', createRecorderRouter({ recorder, runner }));
+// Recorder & Replay adalah alat dev lokal — wajib localhost non-proxied + API Key
+app.use('/api', localOnlyNonProxied, apiKeyAuth, createRecorderRouter({ recorder, runner }));
 
 // Graceful Shutdown Endpoint for local runner
 app.post('/shutdown', apiKeyAuth, (req, res) => {
   const remote = req.socket.remoteAddress || '';
   const isLoopback = remote === '127.0.0.1' || remote === '::1' || remote === '::ffff:127.0.0.1';
-  if (!isLoopback) {
+  const proxied = Boolean(req.headers['x-forwarded-for'] || req.headers['x-real-ip']);
+  if (!isLoopback || proxied) {
     return res.status(403).json({ error: 'Shutdown hanya diizinkan dari localhost.' });
   }
   res.status(202).json({ status: 'shutting_down' });
@@ -132,6 +164,18 @@ app.post('/shutdown', apiKeyAuth, (req, res) => {
   });
 });
 
+// Error handler JSON bersih agar tidak pernah membocorkan stack trace / path disk
+app.use((err, req, res, next) => {
+  if (err && (err.type === 'entity.parse.failed' || (err instanceof SyntaxError && err.status === 400))) {
+    return res.status(400).json({ success: false, error: 'Bad Request: Body JSON tidak valid.' });
+  }
+  if (err && err.type === 'entity.too.large') {
+    return res.status(413).json({ success: false, error: 'Payload terlalu besar.' });
+  }
+  console.error('[Server] Unhandled route error:', err?.message || err);
+  res.status(err?.status || 500).json({ success: false, error: 'Internal Server Error.' });
+});
+
 function startServer(port) {
   const srv = server.listen(port, () => {
     console.log('====================================================');
@@ -141,7 +185,7 @@ function startServer(port) {
     console.log(`TTS Jobs Endpoint: POST http://localhost:${port}/api/tts/jobs`);
     console.log(`TTS Jobs Status:   GET  http://localhost:${port}/api/tts/jobs/:id`);
     console.log('Stealth Engine: Aktif (Anti-bot detection bypass)');
-    console.log(`Windows Chrome: ${findWindowsChromePath() || 'channel: chrome'}`);
+    console.log(`Chrome: ${findWindowsChromePath() || 'channel: chrome'}`);
     console.log('====================================================');
   });
 

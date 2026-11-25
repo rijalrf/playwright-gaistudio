@@ -37,7 +37,15 @@ class ScriptRunner {
       keepOpen = true
     } = options;
 
-    const sessionDir = path.resolve(__dirname, '..', 'recordings', sessionName);
+    const recordingsRoot = path.resolve(__dirname, '..', 'recordings');
+    const cleanName = String(sessionName || '').trim();
+    if (!/^[a-zA-Z0-9_-]+$/.test(cleanName)) {
+      throw new Error(`Invalid session name: "${sessionName}"`);
+    }
+    const sessionDir = path.resolve(recordingsRoot, cleanName);
+    if (!sessionDir.startsWith(recordingsRoot + path.sep)) {
+      throw new Error(`Invalid session path for "${sessionName}"`);
+    }
     const stepsFile = path.join(sessionDir, 'steps.json');
 
     if (!fs.existsSync(stepsFile)) {

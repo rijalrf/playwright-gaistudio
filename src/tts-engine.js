@@ -141,11 +141,11 @@ class TtsEngine {
       return page;
     };
 
-    await prepareSession();
-
     const generatedFiles = [];
 
     try {
+      await prepareSession();
+
       const totalChunks = chunks.length;
       const progressChunkSlice = 65 / totalChunks;
 
@@ -305,19 +305,34 @@ class TtsEngine {
 
     } catch (error) {
       console.error('[TtsEngine] Terjadi kesalahan:', error.message);
+      const activePage = page || this.session.page;
       try {
-        if (page && !page.isClosed()) {
+        if (activePage && !activePage.isClosed()) {
           const errorScreenshot = path.join(this.downloadsDir, `error_screenshot_${Date.now()}.png`);
-          await page.screenshot({ path: errorScreenshot, fullPage: true }).catch(() => {});
+          await activePage.screenshot({ path: errorScreenshot, fullPage: true }).catch(() => {});
           console.log(`[TtsEngine] Screenshot kesalahan telah disimpan ke: ${errorScreenshot}`);
         }
       } catch (sErr) {}
 
-      // Kuota habis atau browser mati: mulai sesi baru pada job berikutnya.
-      if (error.code === 'QUOTA_EXCEEDED' || !page || page.isClosed()) {
-        await this.session.close(error.code === 'QUOTA_EXCEEDED' ? 'quota' : 'error');
+      // Kuota habis, sesi belum login, setup awal gagal, atau browser mati: tutup sesi agar Chrome tidak bocor.
+      const shouldCloseSession =
+        error.code === 'QUOTA_EXCEEDED' ||
+        error.code === 'AUTH_REQUIRED' ||
+        !activePage ||
+        activePage.isClosed() ||
+        this.session.jobsInSession === 0;
+
+      if (shouldCloseSession) {
+        const closeReason =
+          error.code === 'QUOTA_EXCEEDED'
+            ? 'quota'
+            : error.code === 'AUTH_REQUIRED'
+              ? 'auth-required'
+              : 'error';
+        await this.session.close(closeReason);
       } else {
         this.session.invalidateVoice();
+        this.session.touch();
       }
 
       throw error;

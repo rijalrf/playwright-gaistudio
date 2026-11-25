@@ -7,7 +7,7 @@ const { launchStealthChrome, findWindowsChromePath } = require('./stealth-browse
 
 async function main() {
   console.log('================================================================');
-  console.log(' Membuka Browser Google AI Studio (TTS) - Windows Chrome');
+  console.log(' Membuka Browser Google AI Studio (TTS) - Chrome');
   console.log(' Stealth Engine Aktif (Anti-Bot Bypass)');
   console.log('================================================================\n');
 

@@ -12,7 +12,7 @@ async function runLoginHelper() {
   const userDataDir = path.resolve(__dirname, 'profiles', 'default');
   const targetUrl = process.argv[2] || 'https://aistudio.google.com/';
 
-  console.log(`💻 Chrome Path : ${findWindowsChromePath() || 'channel: chrome'}`);
+  console.log(`Chrome Path : ${findWindowsChromePath() || 'channel: chrome'}`);
   console.log(`📁 Profile Dir : ${userDataDir}`);
   console.log(`🌐 Target URL  : ${targetUrl}\n`);
   console.log('Membuka Chrome Windows... Silakan lakukan LOGIN secara normal.');

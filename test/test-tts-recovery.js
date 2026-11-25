@@ -1,6 +1,7 @@
 const assert = require('assert');
 const path = require('path');
 const fs = require('fs');
+const os = require('os');
 const {
   extractBaselineBlobUrls,
   isFreshBlob,
@@ -17,6 +18,8 @@ const {
 } = require('../src/tts-text-utils');
 const { mergeAudioFiles } = require('../src/audio-converter');
 const { formatJobOutput } = require('../src/job-storage');
+const { cleanStaleChromeLocks } = require('../src/stealth-browser');
+const { assertStudioAuthenticated } = require('../src/tts-studio-config');
 
 async function runUnitTests() {
   console.log('🧪 Menjalankan unit test pemulihan TTS & logika freshness snapshot...');
@@ -185,7 +188,50 @@ async function runUnitTests() {
     console.log('  ✓ Test 10: formatJobOutput mergedFile & unified audioUrl PASS');
   }
 
-  console.log('\n🎉 SEMUA UNIT TEST PASS (10/10)!');
+  // Test 11: cleanStaleChromeLocks removes dead PID lock, preserves live PID lock
+  {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tts-lock-test-'));
+    try {
+      fs.symlinkSync(`${os.hostname()}-99999999`, path.join(tmpDir, 'SingletonLock'));
+      fs.symlinkSync('dummy', path.join(tmpDir, 'SingletonCookie'));
+      const cleanedDead = cleanStaleChromeLocks(tmpDir);
+      assert.strictEqual(cleanedDead, true, 'Harus menghapus stale lock untuk PID mati');
+      assert.strictEqual(fs.existsSync(path.join(tmpDir, 'SingletonLock')), false);
+
+      fs.symlinkSync(`${os.hostname()}-${process.pid}`, path.join(tmpDir, 'SingletonLock'));
+      const cleanedAlive = cleanStaleChromeLocks(tmpDir);
+      assert.strictEqual(cleanedAlive, false, 'Tidak boleh menghapus lock milik PID yang masih hidup');
+      assert.ok(fs.lstatSync(path.join(tmpDir, 'SingletonLock')).isSymbolicLink());
+      console.log('  ✓ Test 11: cleanStaleChromeLocks PASS');
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  }
+
+  // Test 12: assertStudioAuthenticated fails fast on Google sign-in redirect
+  {
+    const mockRedirectPage = {
+      url: () => 'https://accounts.google.com/v3/signin/accountchooser?continue=https://aistudio.google.com/',
+      evaluate: async () => false
+    };
+    let caught = null;
+    try {
+      await assertStudioAuthenticated(mockRedirectPage);
+    } catch (err) {
+      caught = err;
+    }
+    assert.ok(caught, 'Harus melempar error jika dialihkan ke accounts.google.com');
+    assert.strictEqual(caught.code, 'AUTH_REQUIRED');
+
+    const mockOkPage = {
+      url: () => 'https://aistudio.google.com/generate-speech?model=gemini-2.5-pro-preview-tts',
+      evaluate: async () => false
+    };
+    await assertStudioAuthenticated(mockOkPage);
+    console.log('  ✓ Test 12: assertStudioAuthenticated PASS');
+  }
+
+  console.log('\n🎉 SEMUA UNIT TEST PASS (12/12)!');
 }
 
 runUnitTests().catch(err => {

@@ -132,10 +132,10 @@ function createTtsRouter({ jobManager, ttsEngine, getBaseUrl }) {
     }
   });
 
-  // 6. Endpoint unduh audio berbasis Ticket / Job ID (Kompatibel dengan ElevenLabs / Standard API)
-  router.get('/jobs/:id/audio', (req, res) => {
+  // 6. Endpoint unduh audio berbasis Ticket / Job ID (dilindungi API Key; dukung header atau ?key=)
+  router.get('/jobs/:id/audio', apiKeyAuth, (req, res) => {
     const rawId = req.params.id || '';
-    const cleanId = rawId.replace(/\.wav$/i, '');
+    const cleanId = rawId.replace(/\.(mp3|wav)$/i, '');
     const job = jobManager.jobs.get(cleanId) || jobManager.jobs.get(rawId);
 
     if (!job) {
@@ -155,20 +155,19 @@ function createTtsRouter({ jobManager, ttsEngine, getBaseUrl }) {
     }
 
     const fileObj = job.result.mergedFile || job.result.files[0];
-    let filePath = fileObj.filePath;
-    if (!filePath || !fs.existsSync(filePath)) {
-      filePath = path.join(ttsEngine.downloadsDir, fileObj.filename);
-    }
+    const downloadsRoot = path.resolve(ttsEngine.downloadsDir);
+    const safeName = path.basename(fileObj.filename || '');
+    const filePath = path.resolve(downloadsRoot, safeName);
 
-    if (!fs.existsSync(filePath)) {
+    if (!filePath.startsWith(downloadsRoot + path.sep) || !/\.(mp3|wav)$/i.test(safeName) || !fs.existsSync(filePath)) {
       return res.status(404).json({ success: false, error: 'File audio tidak ditemukan di server.' });
     }
 
-    const isMp3 = (fileObj.filename || filePath).toLowerCase().endsWith('.mp3');
+    const isMp3 = safeName.toLowerCase().endsWith('.mp3');
     const contentType = isMp3 ? 'audio/mpeg' : 'audio/wav';
 
     if (req.query.download === 'true' || req.query.download === '1') {
-      return res.download(filePath, fileObj.filename);
+      return res.download(filePath, safeName);
     }
 
     res.sendFile(filePath, {
@@ -179,49 +178,55 @@ function createTtsRouter({ jobManager, ttsEngine, getBaseUrl }) {
     });
   });
 
-  // 7. Stream / Download berkas audio berdasarkan nama berkas atau ID pekerjaan
-  router.get('/download/:filename', (req, res) => {
-    let filename = path.basename(req.params.filename);
-    let filePath = path.join(ttsEngine.downloadsDir, filename);
+  // 7. Stream / Download berkas audio (dilindungi API Key + whitelist ekstensi .mp3/.wav)
+  router.get('/download/:filename', apiKeyAuth, (req, res) => {
+    const downloadsRoot = path.resolve(ttsEngine.downloadsDir);
+    let filename = path.basename(req.params.filename || '');
 
-    // 1. Cek langsung nama file
-    if (!fs.existsSync(filePath)) {
-      // Coba jika nama file tanpa ekstensi, prioritaskan .mp3 lalu .wav
-      if (!path.extname(filename)) {
-        if (fs.existsSync(`${filePath}.mp3`)) {
-          filePath = `${filePath}.mp3`;
-          filename = `${filename}.mp3`;
-        } else if (fs.existsSync(`${filePath}.wav`)) {
-          filePath = `${filePath}.wav`;
-          filename = `${filename}.wav`;
-        }
+    // Tolak file non-audio seperti jobs_data.json, screenshot .png, atau dotfile
+    const ext = path.extname(filename).toLowerCase();
+    if (!filename || filename.startsWith('.') || (ext && ext !== '.mp3' && ext !== '.wav')) {
+      return res.status(404).json({ success: false, error: 'File audio tidak ditemukan.' });
+    }
+
+    let filePath = path.resolve(downloadsRoot, filename);
+
+    // 1. Cek langsung nama file (hanya .mp3 / .wav)
+    if (!ext) {
+      if (fs.existsSync(path.resolve(downloadsRoot, `${filename}.mp3`))) {
+        filename = `${filename}.mp3`;
+        filePath = path.resolve(downloadsRoot, filename);
+      } else if (fs.existsSync(path.resolve(downloadsRoot, `${filename}.wav`))) {
+        filename = `${filename}.wav`;
+        filePath = path.resolve(downloadsRoot, filename);
       }
     }
 
     // 2. Jika belum ditemukan, periksa apakah parameter adalah jobId
-    if (!fs.existsSync(filePath)) {
+    if (!fs.existsSync(filePath) || !/\.(mp3|wav)$/i.test(filename)) {
       const cleanId = filename.replace(/\.(mp3|wav)$/i, '');
       const job = jobManager.jobs.get(cleanId) || jobManager.jobs.get(filename);
       if (job && job.result) {
         const fileObj = job.result.mergedFile || (Array.isArray(job.result.files) && job.result.files[0]);
-        if (fileObj) {
-          const possiblePath = fileObj.filePath || path.join(ttsEngine.downloadsDir, fileObj.filename);
-          if (fs.existsSync(possiblePath)) {
+        if (fileObj && fileObj.filename) {
+          const safeJobFile = path.basename(fileObj.filename);
+          const possiblePath = path.resolve(downloadsRoot, safeJobFile);
+          if (/\.(mp3|wav)$/i.test(safeJobFile) && fs.existsSync(possiblePath)) {
             filePath = possiblePath;
-            filename = fileObj.filename;
+            filename = safeJobFile;
           } else {
-            // Coba cari berkas dengan nama yang sama berektensi .mp3 jika ada
-            const altMp3 = path.join(ttsEngine.downloadsDir, `${path.parse(fileObj.filename).name}.mp3`);
+            const altName = `${path.parse(safeJobFile).name}.mp3`;
+            const altMp3 = path.resolve(downloadsRoot, altName);
             if (fs.existsSync(altMp3)) {
               filePath = altMp3;
-              filename = path.basename(altMp3);
+              filename = altName;
             }
           }
         }
       }
     }
 
-    if (!fs.existsSync(filePath)) {
+    if (!filePath.startsWith(downloadsRoot + path.sep) || !/\.(mp3|wav)$/i.test(filename) || !fs.existsSync(filePath)) {
       console.warn(`[Download] File audio tidak ditemukan untuk parameter: "${req.params.filename}"`);
       return res.status(404).json({ success: false, error: 'File audio tidak ditemukan.' });
     }
@@ -241,13 +246,17 @@ function createTtsRouter({ jobManager, ttsEngine, getBaseUrl }) {
     });
   });
 
-  // 7. Status TTS Engine & Antrian
-  router.get('/status', (req, res) => {
+  // 8. Status TTS Engine & Antrian (dilindungi API Key)
+  router.get('/status', apiKeyAuth, (req, res) => {
+    const status = ttsEngine.getStatus();
     res.json({
       success: true,
       engine: 'Gemini 2.5 Pro TTS (Google AI Studio)',
       jobs: jobManager.getStats(),
-      ...ttsEngine.getStatus()
+      isBusy: status.isBusy,
+      sessionAlive: status.sessionAlive,
+      jobsInSession: status.jobsInSession,
+      sessionIdleMs: status.sessionIdleMs
     });
   });
 
