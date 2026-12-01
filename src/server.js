@@ -6,9 +6,13 @@ const { RecorderEngine } = require('./recorder-engine');
 const { ScriptRunner } = require('./runner');
 const { findWindowsChromePath } = require('./stealth-browser');
 const { DEFAULT_API_KEY, apiKeyAuth, isValidApiKey } = require('./auth');
+const { StudioBrowser } = require('./studio-browser');
 const { TtsEngine } = require('./tts-engine');
 const { JobManager } = require('./job-manager');
+const { MusicEngine } = require('./music-engine');
+const { MusicJobManager } = require('./music-job-manager');
 const { createTtsRouter } = require('./routes/tts-routes');
+const { createMusicRouter } = require('./routes/music-routes');
 const { createRecorderRouter } = require('./routes/recorder-routes');
 
 const app = express();
@@ -57,11 +61,18 @@ app.use((req, res, next) => {
 
 const recorder = new RecorderEngine();
 const runner = new ScriptRunner();
-const ttsEngine = new TtsEngine();
+const studioBrowser = new StudioBrowser();
+const ttsEngine = new TtsEngine({ studioBrowser });
 const jobManager = new JobManager();
+const musicEngine = new MusicEngine({ studioBrowser });
+const musicJobManager = new MusicJobManager();
 
 jobManager.setWorker(async (params, onProgress) => {
   return await ttsEngine.execute(params, onProgress);
+});
+
+musicJobManager.setWorker(async (params, onProgress) => {
+  return await musicEngine.execute(params, onProgress);
 });
 
 // Opsional: buka browser + AI Studio lebih awal supaya job pertama tidak cold-start.
@@ -72,7 +83,7 @@ if (String(process.env.PREWARM_BROWSER || '').toLowerCase() === 'true') {
 
 // Pastikan Chrome tidak tertinggal saat service dihentikan (sesi browser dipakai ulang antar job).
 async function closeBrowserSession() {
-  await ttsEngine.shutdown().catch(() => {});
+  await studioBrowser.close('shutdown').catch(() => {});
 }
 
 ['SIGINT', 'SIGTERM'].forEach((signal) => {
@@ -89,6 +100,24 @@ function getBaseUrl(req) {
   const host = req.get('host') || `localhost:${PORT}`;
   const proto = (req.headers['x-forwarded-proto'] || req.protocol || 'http').split(',')[0].trim();
   return `${proto}://${host}`;
+}
+
+function getMusicBaseUrl(req) {
+  const host = req.get('host') || `localhost:${PORT}`;
+  const proto = (req.headers['x-forwarded-proto'] || req.protocol || 'http').split(',')[0].trim();
+  const forwardedPrefix = String(req.headers['x-forwarded-prefix'] || '').trim().replace(/\/+$/, '');
+  const proxied = Boolean(req.headers['x-forwarded-for'] || req.headers['x-real-ip'] || forwardedPrefix);
+
+  if (!proxied) {
+    return `${proto}://${host}/api/music`;
+  }
+
+  if (forwardedPrefix === '/music') {
+    const configuredMusic = (process.env.PUBLIC_MUSIC_BASE_URL || '').trim().replace(/\/+$/, '');
+    return configuredMusic || `${proto}://${host}/music`;
+  }
+
+  return `${getBaseUrl(req)}/api/music`;
 }
 
 function broadcast(type, data) {
@@ -110,11 +139,18 @@ jobManager.on('job:completed', (job) => broadcast('job_completed', job));
 jobManager.on('job:failed', (job) => broadcast('job_failed', job));
 jobManager.on('job:cancelled', (job) => broadcast('job_cancelled', job));
 
+musicJobManager.on('job:created', (job) => broadcast('music_job_created', job));
+musicJobManager.on('job:started', (job) => broadcast('music_job_started', job));
+musicJobManager.on('job:progress', (job) => broadcast('music_job_progress', job));
+musicJobManager.on('job:completed', (job) => broadcast('music_job_completed', job));
+musicJobManager.on('job:failed', (job) => broadcast('music_job_failed', job));
+musicJobManager.on('job:cancelled', (job) => broadcast('music_job_cancelled', job));
+
 // Health Check
 app.get(['/health', '/api/health'], (req, res) => {
   res.json({
     status: 'ok',
-    service: 'Google AI Studio TTS API',
+    service: 'Google AI Studio API (TTS & Music)',
     uptimeSeconds: Math.floor(process.uptime()),
     timestamp: new Date().toISOString(),
     authRequired: true,
@@ -122,7 +158,13 @@ app.get(['/health', '/api/health'], (req, res) => {
     ttsEngine: {
       isBusy: ttsEngine.isBusy || jobManager.isProcessing,
       queueLength: jobManager.queue.length
-    }
+    },
+    musicJobs: musicJobManager.getStats(),
+    musicEngine: {
+      isBusy: musicEngine.isBusy || musicJobManager.isProcessing,
+      queueLength: musicJobManager.queue.length
+    },
+    browser: studioBrowser.getStatus()
   });
 });
 
@@ -130,6 +172,7 @@ app.get(['/health', '/api/health'], (req, res) => {
 app.get('/api/status', localOnlyNonProxied, apiKeyAuth, (req, res) => {
   res.json({
     chromePath: findWindowsChromePath(),
+    browser: studioBrowser.getStatus(),
     recorder: recorder.getStatus(),
     runner: {
       isRunning: runner.isRunning,
@@ -141,7 +184,9 @@ app.get('/api/status', localOnlyNonProxied, apiKeyAuth, (req, res) => {
 
 // Mount modular sub-routers
 const ttsRouter = createTtsRouter({ jobManager, ttsEngine, getBaseUrl });
+const musicRouter = createMusicRouter({ musicJobManager, musicEngine, getMusicBaseUrl });
 app.use('/api/tts', ttsRouter);
+app.use('/api/music', musicRouter);
 app.use('/', ttsRouter);
 // Recorder & Replay adalah alat dev lokal — wajib localhost non-proxied + API Key
 app.use('/api', localOnlyNonProxied, apiKeyAuth, createRecorderRouter({ recorder, runner }));
@@ -179,11 +224,11 @@ app.use((err, req, res, next) => {
 function startServer(port) {
   const srv = server.listen(port, () => {
     console.log('====================================================');
-    console.log('Google AI Studio TTS - Playwright Automation Server');
+    console.log('Google AI Studio (TTS & Music) - Playwright Server');
     console.log(`URL: http://localhost:${port}`);
     console.log(`API Key Auth: Aktif (${DEFAULT_API_KEY ? 'Custom Key' : 'API_KEY belum diisi, semua request ditolak'})`);
-    console.log(`TTS Jobs Endpoint: POST http://localhost:${port}/api/tts/jobs`);
-    console.log(`TTS Jobs Status:   GET  http://localhost:${port}/api/tts/jobs/:id`);
+    console.log(`TTS Jobs Endpoint:   POST http://localhost:${port}/api/tts/jobs`);
+    console.log(`Music Jobs Endpoint: POST http://localhost:${port}/api/music/jobs`);
     console.log('Stealth Engine: Aktif (Anti-bot detection bypass)');
     console.log(`Chrome: ${findWindowsChromePath() || 'channel: chrome'}`);
     console.log('====================================================');
@@ -203,4 +248,4 @@ if (require.main === module) {
   startServer(Number(PORT) || 3740);
 }
 
-module.exports = { app, server, startServer, jobManager, ttsEngine };
+module.exports = { app, server, startServer, jobManager, ttsEngine, musicJobManager, musicEngine, studioBrowser };

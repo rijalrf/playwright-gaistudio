@@ -32,12 +32,13 @@ class TtsEngine {
       fs.mkdirSync(this.downloadsDir, { recursive: true });
     }
 
-    // Sesi browser dipakai ulang antar job; ditutup otomatis setelah idle.
+    // Sesi browser dipakai ulang antar job; berbagi StudioBrowser jika disediakan server.
     this.session = new TtsSession({
       profilesDir: this.profilesDir,
       downloadsDir: this.downloadsDir,
       idleMs: options.idleMs !== undefined ? options.idleMs : envNumber('SESSION_IDLE_MS', 120000),
-      maxJobs: options.maxJobs !== undefined ? options.maxJobs : envNumber('MAX_JOBS_PER_SESSION', 25)
+      maxJobs: options.maxJobs !== undefined ? options.maxJobs : envNumber('MAX_JOBS_PER_SESSION', 25),
+      studioBrowser: options.studioBrowser || null
     });
   }
 
@@ -74,7 +75,9 @@ class TtsEngine {
     }
     this.isBusy = true;
     try {
-      return await this._executeJob(params, onProgress);
+      return await this.session.studioBrowser.withLock('tts', async () => {
+        return await this._executeJob(params, onProgress);
+      });
     } finally {
       this.isBusy = false;
     }

@@ -13,6 +13,7 @@
     "test:api": "node test/hit-tts-api.js",
     "test:stealth": "node test/test-stealth.js",
     "test:jobs": "node test/test-jobs-api.js",
+    "test:music": "node test/test-music-api.js",
     "test:recovery": "node test/test-tts-recovery.js",
     "test": "node test/hit-tts-api.js"
   },
