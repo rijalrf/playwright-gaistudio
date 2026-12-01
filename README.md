@@ -89,8 +89,23 @@ Server REST API lokal yang menyediakan pembuatan suara sintetis Gemini 2.5 Pro T
   - `GET /api/tts/jobs` — Riwayat & statistik antrian.
   - `DELETE /api/tts/jobs/:id` — Batalkan tugas yang sedang antre.
   - `POST /api/tts/generate` — Endpoint fleksibel (dukung `?sync=true` atau mode jobs).
-- Konfigurasi `.env`: `PORT`, `API_KEY`, dan `OFFSCREEN` (`false` = jendela Chrome tampil di layar untuk memantau proses; `true` = disembunyikan). Detail: [API_DOCUMENTATION.md](API_DOCUMENTATION.md).
-- Untuk dokumentasi lengkap dan contoh kode (Node.js, Python, PowerShell, cURL), baca [API_DOCUMENTATION.md](API_DOCUMENTATION.md).
+
+### 🎵 Layanan REST API Google AI Studio Music (Lyria 3.5):
+Terintegrasi langsung dalam server yang sama (port `3740`) dengan **1 akun Google AI Studio**, **1 profil Chrome** (`profiles/default`), **1 `API_KEY`**, dan **FIFO lock bersama (`StudioBrowser`)** agar TTS & Music bisa dipanggil bergantian/bersamaan tanpa konflik profil maupun `HTTP 403`:
+- Menggunakan halaman resmi `https://aistudio.google.com/new_music?model=lyria-3.5`.
+- Output langsung berupa berkas **MP3 (`audio/mpeg`)** full-song lengkap dengan judul lagu otomatis (`title`) dan durasi (`audioDurationSeconds`), disimpan di `downloads/music/`.
+- Mendukung prompt bebas serta parameter opsional: `genre`, `mood`, `bpm`, `key`, `structure`, `instrumental`, dan `lyrics`.
+- Endpoint utama:
+  - `POST /api/music/jobs` — Submit tugas generate musik (Async Job, `202 Accepted`).
+  - `GET /api/music/jobs/:id` — Cek status, progres, judul, dan URL MP3.
+  - `GET /api/music/jobs/:id/audio` — Stream / unduh langsung MP3 hasil (`?download=1`).
+  - `GET /api/music/jobs` — Riwayat & statistik antrean musik.
+  - `DELETE /api/music/jobs/:id` — Batalkan job musik yang masih `queued`.
+  - `POST /api/music/generate` — Mode async default atau `?sync=true` (tunggu selesai).
+  - `GET /api/music/health` & `GET /api/music/models` — Health check & daftar parameter.
+- Unit & HTTP integration test: `npm run test:music`.
+
+- Konfigurasi `.env`: `PORT`, `API_KEY`, `OFFSCREEN`, `PUBLIC_BASE_URL`, `PUBLIC_MUSIC_BASE_URL`, `MUSIC_RENDER_TIMEOUT_SEC`. Detail lengkap di [API_DOCUMENTATION.md](API_DOCUMENTATION.md).
 
 Untuk menjalankan server API:
 Cukup klik 2x 👉 **`start-server.bat`** (atau jalankan `npm start`).
@@ -155,7 +170,12 @@ aistudiotts-playwright/
 │   ├── style.css           # Styling modern dark mode
 │   └── app.js              # Controller logika Web & WebSocket
 ├── src/                    # Backend & Core Engine
-│   ├── stealth-browser.js  # Peluncur Chrome Windows + anti-bot stealth
+│   ├── stealth-browser.js  # Peluncur Chrome asli + anti-bot stealth & stale lock cleanup
+│   ├── studio-browser.js   # Shared Chrome session + FIFO mutex lintas fitur (TTS & Music)
+│   ├── tts-engine.js       # Mesin Gemini 2.5 Pro TTS
+│   ├── music-engine.js     # Mesin Lyria 3.5 Music Generation
+│   ├── music-job-manager.js# Queue & storage riwayat job musik (downloads/music/jobs_data.json)
+│   ├── routes/             # Router Express modular (tts-routes.js, music-routes.js, recorder-routes.js)
 │   ├── injected-recorder.js# Script injeksi pelacak event di browser & HUD
 │   ├── code-generator.js   # Generator kode Playwright mandiri
 │   ├── recorder-engine.js  # Manajemen sesi perekaman & Auto-Save instan
